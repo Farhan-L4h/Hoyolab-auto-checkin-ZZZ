@@ -128,26 +128,9 @@ class ApiClient:
             return False
 
         for field in required_fields:
-            if isinstance(field, str):
-                if field not in data:
-                    logging.error(f"Unexpected JSON format from {url}: Missing field '{field}'")
-                    return False
-            elif isinstance(field, list):
-                key = field[0]
-                if key not in data:
-                    logging.error(f"Unexpected JSON format from {url}: Missing field '{key}'")
-                    return False
-                value = data[key]
-                if len(field) == 1:
-                    if not isinstance(value, list):
-                        logging.error(f"Unexpected JSON format from {url}: Field '{key}' is not a list")
-                        return False
-                else:
-                    if not isinstance(value, dict):
-                        logging.error(f"Unexpected JSON format from {url}: Field '{key}' is not an object")
-                        return False
-                    if not self._check_json_format(value, url, field[1:]):
-                        return False
+            if field not in data:
+                logging.error(f"Unexpected JSON format from {url}: Missing field '{field}'")
+                return False
 
         return True
 
@@ -173,19 +156,20 @@ class HoyolabClient(ApiClient):
         logging.info("Scanning for Hoyoverse game account")
         url = "https://api-os-takumi.hoyolab.com/binding/api/getUserGameRolesByCookie"
         res = self._request(url)
-        if not self._check_json_format(res, url, ["data", ["list"]]):
-            details = ""
-            if isinstance(res, dict):
-                data = res.get("data")
-                data_fields = sorted(data.keys()) if isinstance(data, dict) else "data is not an object"
-                details = (
-                    f" (retcode={res.get('retcode')}, "
-                    f"message={res.get('message', 'No API message')}, "
-                    f"data_fields={data_fields})"
-                )
-            raise RuntimeError(f"Could not read the Hoyoverse game account list{details}")
+        if not self._check_json_format(res, url, ["data"]):
+            raise RuntimeError("Could not read the Hoyoverse game account response")
 
-        accounts = [GameAccount(**account) for account in res["data"]["list"]]
+        account_data = res["data"]
+        if not isinstance(account_data, dict) or not isinstance(account_data.get("list"), list):
+            data_fields = sorted(account_data.keys()) if isinstance(account_data, dict) else "data is not an object"
+            raise RuntimeError(
+                "Could not read the Hoyoverse game account list "
+                f"(retcode={res.get('retcode')}, "
+                f"message={res.get('message', 'No API message')}, "
+                f"data_fields={data_fields})"
+            )
+
+        accounts = [GameAccount(**account) for account in account_data["list"]]
         logging.info(f"Found {len(accounts)} game account(s)")
         return accounts
 
@@ -206,7 +190,12 @@ class HoyolabClient(ApiClient):
 
         logging.info(f"Loading today's reward for {game_name}")
         rewards_res = self._request(f"{data['reward_url']}?act_id={act_id}")
-        if not self._check_json_format(rewards_res, data["reward_url"], ["data", ["awards"]]):
+        if (
+            not self._check_json_format(rewards_res, data["reward_url"], ["data"])
+            or not isinstance(rewards_res["data"], dict)
+            or not self._check_json_format(rewards_res["data"], data["reward_url"], ["awards"])
+            or not isinstance(rewards_res["data"]["awards"], list)
+        ):
             raise RuntimeError(f"Could not read reward list for {game_name}")
 
         info = CheckInInfo(**info_res["data"])
