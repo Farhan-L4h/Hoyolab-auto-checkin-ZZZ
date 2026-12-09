@@ -101,9 +101,9 @@ class ApiClient:
         self.session = requests.Session()
         self.headers = headers
 
-    def _request(self, url):
+    def _request(self, url, headers=None):
         try:
-            response = self.session.get(url, headers=self.headers)
+            response = self.session.get(url, headers=headers or self.headers)
             response.raise_for_status()
             data = response.json()
 
@@ -180,16 +180,25 @@ class HoyolabClient(ApiClient):
         data = GAME_DATA[account.get_game_biz()]
         act_id = data["act_id"]
         game_name = data["game_name"]
+        game_headers = self.headers.copy()
+        if account.get_game_biz() == "nap_global":
+            game_headers["x-rpc-signgame"] = "zzz"
 
         logging.info(f"Checking check-in status for {game_name}")
-        info_res = self._request(f"{data['info_url']}?act_id={act_id}")
+        info_res = self._request(
+            f"{data['info_url']}?act_id={act_id}",
+            headers=game_headers
+        )
         if not self._check_json_format(info_res, data["info_url"], ["data"]):
             raise RuntimeError(f"Could not read check-in status for {game_name}")
         if not isinstance(info_res["data"], dict):
             raise RuntimeError(f"Check-in status data is empty for {game_name}")
 
         logging.info(f"Loading today's reward for {game_name}")
-        rewards_res = self._request(f"{data['reward_url']}?act_id={act_id}")
+        rewards_res = self._request(
+            f"{data['reward_url']}?act_id={act_id}",
+            headers=game_headers
+        )
         if (
             not self._check_json_format(rewards_res, data["reward_url"], ["data"])
             or not isinstance(rewards_res["data"], dict)
@@ -205,7 +214,10 @@ class HoyolabClient(ApiClient):
             logging.info(f"ALREADY CHECKED IN - {game_name} (day {info.get_total_sign_day()})")
             return "already"
 
-        sign_res = self.session.post(f"{data['sign_url']}?act_id={act_id}", headers=self.headers)
+        sign_res = self.session.post(
+            f"{data['sign_url']}?act_id={act_id}",
+            headers=game_headers
+        )
         sign_res.raise_for_status()
         sign_res_json = sign_res.json()
         if "retcode" not in sign_res_json or sign_res_json["retcode"] != 0:
