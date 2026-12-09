@@ -1,12 +1,13 @@
 ## Hoyolab Auto Check-in
 
-This Python script automates the daily check-in process for Hoyolab, allowing you to claim rewards for Genshin Impact, Honkai: Star Rail and Zenless Zone Zero without manually visiting the website. It also supports sending notifications to Discord using webhooks.
+This Python script automates the daily check-in process for Hoyolab, allowing you to claim rewards for Genshin Impact, Honkai: Star Rail and Zenless Zone Zero without manually visiting the website. It also supports sending notifications to Discord webhooks and Telegram bots.
 
 ### Features
 
 * **Automated Check-in:** Automatically checks in for supported games and claims daily rewards.
 * **Scheduled Check-in:** Check-ins are triggered daily at 4:15 PM UTC.
-* **Discord Notifications:** Sends detailed check-in results to a Discord channel via webhook (optional).
+* **Discord Notifications:** Sends check-in results to a Discord channel via webhook (optional).
+* **Telegram Notifications:** Sends check-in status, a short result/error summary, and the GitHub Actions run link via bot (optional).
 
 ### Setup
 
@@ -36,6 +37,10 @@ This Python script automates the daily check-in process for Hoyolab, allowing yo
      * `COOKIE`: Your Hoyolab cookie.
      * `USER_AGENT`: Your user agent string.
      * `DISCORD_WEBHOOK`: Your Discord webhook URL (optional).
+     * `TELEGRAM_BOT_TOKEN`: Token created with Telegram's `@BotFather` (optional).
+     * `TELEGRAM_CHAT_ID`: The private chat, group, or channel ID that should receive the notification (optional).
+
+   Start a conversation with your bot (send `/start`) before using private-chat notifications. Add both Telegram values under **Settings → Secrets and variables → Actions**. The workflow skips Telegram notifications when either secret is missing. It never prints the bot token to the job log.
 
    **Using Multiple Cookies:**
 
