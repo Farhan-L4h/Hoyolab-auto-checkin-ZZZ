@@ -116,14 +116,31 @@ class ApiClient:
             return None
 
     def _check_json_format(self, data, url, required_fields):
+        if not isinstance(data, dict):
+            logging.error(f"Unexpected JSON format from {url}: expected an object")
+            return False
+
         for field in required_fields:
             if isinstance(field, str):
                 if field not in data:
                     logging.error(f"Unexpected JSON format from {url}: Missing field '{field}'")
                     return False
             elif isinstance(field, list):
-                if not self._check_json_format(data.get(field[0]), url, field[1:]):
+                key = field[0]
+                if key not in data:
+                    logging.error(f"Unexpected JSON format from {url}: Missing field '{key}'")
                     return False
+                value = data[key]
+                if len(field) == 1:
+                    if not isinstance(value, list):
+                        logging.error(f"Unexpected JSON format from {url}: Field '{key}' is not a list")
+                        return False
+                else:
+                    if not isinstance(value, dict):
+                        logging.error(f"Unexpected JSON format from {url}: Field '{key}' is not an object")
+                        return False
+                    if not self._check_json_format(value, url, field[1:]):
+                        return False
 
         return True
 
@@ -150,49 +167,57 @@ class HoyolabClient(ApiClient):
         url = "https://api-os-takumi.hoyolab.com/binding/api/getUserGameRolesByCookie"
         res = self._request(url)
         if not self._check_json_format(res, url, ["data", ["list"]]):
-            return []
+            raise RuntimeError("Could not read the Hoyoverse game account list")
 
         accounts = [GameAccount(**account) for account in res["data"]["list"]]
+        logging.info(f"Found {len(accounts)} game account(s)")
         return accounts
 
     def check_in(self, account):
         if account.get_game_biz() not in GAME_DATA:
-            raise Exception("Unsupported game")
+            raise RuntimeError(f"Unsupported game account type: {account.get_game_biz()}")
 
         data = GAME_DATA[account.get_game_biz()]
         act_id = data["act_id"]
+        game_name = data["game_name"]
 
-        logging.info("Fetch account detail from Hoyoverse ...")
+        logging.info(f"Checking check-in status for {game_name}")
         info_res = self._request(f"{data['info_url']}?act_id={act_id}")
         if not self._check_json_format(info_res, data["info_url"], ["data"]):
-            return
+            raise RuntimeError(f"Could not read check-in status for {game_name}")
+        if not isinstance(info_res["data"], dict):
+            raise RuntimeError(f"Check-in status data is empty for {game_name}")
 
-        logging.info("Fetch daily login reward from Hoyoverse ..")
+        logging.info(f"Loading today's reward for {game_name}")
         rewards_res = self._request(f"{data['reward_url']}?act_id={act_id}")
         if not self._check_json_format(rewards_res, data["reward_url"], ["data", ["awards"]]):
-            return
+            raise RuntimeError(f"Could not read reward list for {game_name}")
 
         info = CheckInInfo(**info_res["data"])
         rewards = [Reward(**reward) for reward in rewards_res["data"]["awards"]]
 
-        if not info.is_signed_in():
-            try:
-                logging.info("Sign-in to server and claim reward.")
-                sign_res = self.session.post(f"{data['sign_url']}?act_id={act_id}", headers=self.headers)
-                sign_res.raise_for_status()
-                sign_res_json = sign_res.json()
-                if "retcode" not in sign_res_json or sign_res_json["retcode"] != 0:
-                    raise Exception(f"Failed to check in: {sign_res_json.get('message', 'Unknown error')}")
+        if info.is_signed_in():
+            logging.info(f"ALREADY CHECKED IN - {game_name} (day {info.get_total_sign_day()})")
+            return "already"
 
-                reward = rewards[info.get_total_sign_day()]
-                reward.game_name = data["game_name"]
-                account.claimed_reward = reward
-                logging.info(f"Check-in result for {account.get_nickname()}: {reward.get_name()} x {reward.get_cnt()}")
-            except requests.exceptions.RequestException as e:
-                logging.error(f"Check-in request failed for {account.get_nickname()}: {e}")
-                return
-        else:
-            logging.info(f"You've already checked in today, {data['main']}~")
+        sign_res = self.session.post(f"{data['sign_url']}?act_id={act_id}", headers=self.headers)
+        sign_res.raise_for_status()
+        sign_res_json = sign_res.json()
+        if "retcode" not in sign_res_json or sign_res_json["retcode"] != 0:
+            raise RuntimeError(f"{game_name} claim rejected: {sign_res_json.get('message', 'Unknown error')}")
+
+        reward_index = info.get_total_sign_day()
+        if reward_index >= len(rewards):
+            raise RuntimeError(f"Reward index unavailable for {game_name} (day {reward_index + 1})")
+
+        reward = rewards[reward_index]
+        reward.game_name = game_name
+        account.claimed_reward = reward
+        logging.info(
+            f"CLAIM ACCEPTED - {game_name}: {reward.get_name()} x {reward.get_cnt()} "
+            f"(day {reward_index + 1})"
+        )
+        return "claimed"
 
 def send_discord_notification(webhook_url, account, reward):
     if not webhook_url:
@@ -221,14 +246,23 @@ def send_discord_notification(webhook_url, account, reward):
     except Exception as e:
         logging.error(f"Failed to send Discord notification: {e}")
 
-def check_in(client, accounts, webhook_url):
-    for account in accounts:
+def check_in(client, accounts, webhook_url, account_number):
+    failures = 0
+    for game_number, account in enumerate(accounts, start=1):
+        game_data = GAME_DATA.get(account.get_game_biz(), {})
+        game_name = game_data.get("game_name", "Unknown game")
+        logging.info(
+            f"Account #{account_number}: checking {game_name} "
+            f"({game_number}/{len(accounts)})"
+        )
         try:
             client.check_in(account)
             if webhook_url and account.get_claimed_reward():
                 send_discord_notification(webhook_url, account, account.get_claimed_reward())
         except Exception as e:
-            logging.error(f"Check-in failed for {account.get_nickname()}: {e}")
+            logging.error(f"FAILED - account #{account_number}, {game_name}: {e}")
+            failures += 1
+    return failures
 
 def run():
     logging.info("Hoyolab Auto Daily Check-in Starting ...")
@@ -241,22 +275,35 @@ def run():
 
     cookies = cookie.split('#')
 
+    failures = 0
     for i, cookie in enumerate(cookies):
-        logging.info(f"Processing account {i + 1} of {len(cookies)}")
+        account_number = i + 1
+        logging.info(f"Processing account #{account_number} of {len(cookies)}")
 
         client = HoyolabClient(cookie)
 
         try:
             client.verify_cookie()
         except Exception as e:
-            logging.error(f"Invalid cookie for account {i + 1}: {e}")
+            logging.error(f"FAILED - account #{account_number}: cookie verification failed: {e}")
+            failures += 1
             continue
 
         try:
             accounts = client.get_game_accounts()
-            check_in(client, accounts, webhook_url)
+            if not accounts:
+                logging.warning(f"No game accounts found for account #{account_number}")
+                failures += 1
+                continue
+            failures += check_in(client, accounts, webhook_url, account_number)
         except Exception as e:
-            logging.error(f"Check-in failed: {e}")
-            continue
+            logging.error(f"FAILED - account #{account_number}: {e}")
+            failures += 1
+
+    if failures:
+        logging.error(f"Run finished with {failures} error(s); inspect the messages above")
+        raise SystemExit(1)
+
+    logging.info("Run finished: all returned game accounts are already checked in or were claimed successfully")
 
 run()
