@@ -22,9 +22,85 @@ jobs:
         pip install -r requirements.txt
 
     - name: Run script
+      id: run_script
       env:
         COOKIE: ${{ secrets.COOKIE }}
         USER_AGENT: ${{ secrets.USER_AGENT }}
         DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
       run: |
-        python main.py
+        set -o pipefail
+        python main.py 2>&1 | tee checkin.log
+
+    - name: Send Telegram notification
+      if: always()
+      env:
+        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        CHECKIN_STATUS: ${{ steps.run_script.outcome }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        python - <<'PY'
+        import json
+        import os
+        import re
+        import sys
+        import urllib.request
+
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+        if not token or not chat_id:
+            print("Telegram notification skipped: add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID repository secrets.")
+            raise SystemExit(0)
+
+        status = os.environ.get("CHECKIN_STATUS", "unknown").upper()
+        run_url = os.environ.get("RUN_URL", "")
+        try:
+            with open("checkin.log", "r", encoding="utf-8") as log_file:
+                lines = log_file.read().splitlines()
+        except FileNotFoundError:
+            lines = ["No check-in log was produced; inspect setup or dependency steps."]
+
+        markers = (
+            "CLAIM ACCEPTED -",
+            "ALREADY CHECKED IN -",
+            "FAILED -",
+            "[ERROR]",
+            "[WARNING]",
+            "Run finished:",
+        )
+        summary = []
+        for line in lines:
+            if any(marker in line for marker in markers):
+                match = re.search(r"\[(?:INFO|ERROR|WARNING)\]\s+(.*)", line)
+                summary.append(match.group(1) if match else line.strip())
+
+        if not summary:
+            summary = ["No check-in result lines were recorded; inspect the workflow log."]
+
+        message = (
+            f"HoYoLAB Auto Check-in: {status}\n\n"
+            + "\n".join(summary)
+            + f"\n\nWorkflow: {run_url}"
+        )
+        if len(message) > 3900:
+            message = message[:3850] + "\n…(summary shortened)"
+
+        payload = json.dumps({"chat_id": chat_id, "text": message}).encode("utf-8")
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            if not result.get("ok"):
+                print("Telegram API rejected the notification.")
+                raise SystemExit(1)
+        except Exception as error:
+            print(f"Telegram notification failed ({type(error).__name__}).")
+            raise SystemExit(1)
+
+        print("Telegram notification sent.")
+        PY
