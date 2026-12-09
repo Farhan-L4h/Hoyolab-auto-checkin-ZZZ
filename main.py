@@ -107,8 +107,15 @@ class ApiClient:
             response.raise_for_status()
             data = response.json()
 
-            if "retcode" not in data or "data" not in data:
-                raise Exception(f"Unexpected JSON format from {url}")
+            if not isinstance(data, dict) or "retcode" not in data or "data" not in data:
+                raise RuntimeError(f"Unexpected JSON format from {url}")
+
+            if data["retcode"] != 0:
+                message = data.get("message", "No API message")
+                raise RuntimeError(
+                    f"HoYoLAB API error from {url}: "
+                    f"retcode={data['retcode']}, message={message}"
+                )
 
             return data
         except requests.exceptions.RequestException as e:
@@ -167,7 +174,16 @@ class HoyolabClient(ApiClient):
         url = "https://api-os-takumi.hoyolab.com/binding/api/getUserGameRolesByCookie"
         res = self._request(url)
         if not self._check_json_format(res, url, ["data", ["list"]]):
-            raise RuntimeError("Could not read the Hoyoverse game account list")
+            details = ""
+            if isinstance(res, dict):
+                data = res.get("data")
+                data_fields = sorted(data.keys()) if isinstance(data, dict) else "data is not an object"
+                details = (
+                    f" (retcode={res.get('retcode')}, "
+                    f"message={res.get('message', 'No API message')}, "
+                    f"data_fields={data_fields})"
+                )
+            raise RuntimeError(f"Could not read the Hoyoverse game account list{details}")
 
         accounts = [GameAccount(**account) for account in res["data"]["list"]]
         logging.info(f"Found {len(accounts)} game account(s)")
