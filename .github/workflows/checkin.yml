@@ -21,6 +21,9 @@ jobs:
       run: |
         pip install -r requirements.txt
 
+    - name: Test attendance status and reward mapping
+      run: python -m unittest discover -s tests -v
+
     - name: Run script
       id: run_script
       env:
@@ -61,8 +64,10 @@ jobs:
             lines = ["No check-in log was produced; inspect setup or dependency steps."]
 
         markers = (
-            "CLAIM ACCEPTED -",
+            "CLAIM VERIFIED -",
             "ALREADY CHECKED IN -",
+            "CHECK-IN PAGE:",
+            "ITEM PROOF:",
             "FAILED -",
             "[ERROR]",
             "[WARNING]",
@@ -104,3 +109,5 @@ jobs:
 
         print("Telegram notification sent.")
         PY
+
+

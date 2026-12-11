@@ -7,7 +7,7 @@ This Python script automates the daily check-in process for Hoyolab, allowing yo
 * **Automated Check-in:** Automatically checks in for supported games and claims daily rewards.
 * **Scheduled Check-in:** Check-ins are triggered daily at 4:15 PM UTC.
 * **Discord Notifications:** Sends check-in results to a Discord channel via webhook (optional).
-* **Telegram Notifications:** Sends check-in status, a short result/error summary, and the GitHub Actions run link via bot (optional).
+* **Telegram Notifications:** Sends check-in status, the exact reward item and its icon link, the official check-in page for manual verification, and the GitHub Actions run link (optional).
 
 ### Setup
 
@@ -57,7 +57,11 @@ This Python script automates the daily check-in process for Hoyolab, allowing yo
 * **Cookie Security:** Keep your Hoyolab cookie safe and secure. Do not share it with anyone.
 * **Supported Games:** The script currently supports Genshin Impact, Honkai: Star Rail and Zenless Zone Zero.
 * **API Changes:** Hoyolab's API may change in the future, potentially breaking the script. Updates may be required to keep it functional.
+* **Check-in verification:** The script uses the server's `is_sign`, `today`, and `total_sign_day` fields, checks the reward calendar month, and verifies that a successful POST increments the sign-in count for that same server-reported day. It does not announce a claim as verified until the follow-up status request confirms it.
+* **Proof links:** Discord and Telegram include the official ZZZ HoYoLAB check-in page. When the reward API returns an icon URL, they also include a direct link to that exact reward item's image. The item name and count come from the reward calendar entry selected for the server-reported state.
 
 ### Disclaimer
 
 This script is provided for convenience purposes only. Use it at your own risk. The author is not responsible for any issues or consequences that may arise from using this script.
+
+

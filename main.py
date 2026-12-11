@@ -5,6 +5,7 @@ from discord_webhook import DiscordEmbed, DiscordWebhook
 from dotenv import load_dotenv
 
 from log import logging
+from attendance_logic import checkin_page_url, item_proof_url, select_today_reward, verify_claim
 
 load_dotenv()
 
@@ -44,6 +45,9 @@ class GameAccount:
         self._nickname = nickname
         self._region = region
         self.claimed_reward = None
+        self.checkin_status = None
+        self.checkin_url = None
+        self.reward_proof_url = None
 
     def get_game_biz(self):
         return self._game_biz
@@ -209,10 +213,31 @@ class HoyolabClient(ApiClient):
 
         info = CheckInInfo(**info_res["data"])
         rewards = [Reward(**reward) for reward in rewards_res["data"]["awards"]]
+        state = select_today_reward(info_res["data"], rewards_res["data"])
+        account.checkin_url = checkin_page_url(act_id)
 
-        if info.is_signed_in():
-            logging.info(f"ALREADY CHECKED IN - {game_name} (day {info.get_total_sign_day()})")
+        if state["is_signed"]:
+            reward = rewards[state["reward_index"]]
+            reward.game_name = game_name
+            account.claimed_reward = reward
+            account.checkin_status = "already_checked_in"
+            account.reward_proof_url = item_proof_url(state["reward"])
+            logging.info(
+                f"ALREADY CHECKED IN - {game_name}: {reward.get_name()} x {reward.get_cnt()} "
+                f"(day {state['reward_index'] + 1})"
+            )
+            logging.info(f"CHECK-IN PAGE: {account.checkin_url}")
+            if account.reward_proof_url:
+                logging.info(f"ITEM PROOF: {account.reward_proof_url}")
             return "already"
+
+        if state["is_signed"] is not False:
+            raise RuntimeError(f"Could not determine today's check-in status for {game_name}")
+
+        reward_index = state["reward_index"]
+        if reward_index >= len(rewards):
+            raise RuntimeError(f"Reward index unavailable for {game_name} (day {reward_index + 1})")
+        expected_reward_data = state["reward"]
 
         sign_res = self.session.post(
             f"{data['sign_url']}?act_id={act_id}",
@@ -223,17 +248,35 @@ class HoyolabClient(ApiClient):
         if "retcode" not in sign_res_json or sign_res_json["retcode"] != 0:
             raise RuntimeError(f"{game_name} claim rejected: {sign_res_json.get('message', 'Unknown error')}")
 
-        reward_index = info.get_total_sign_day()
-        if reward_index >= len(rewards):
-            raise RuntimeError(f"Reward index unavailable for {game_name} (day {reward_index + 1})")
+        sign_data = sign_res_json.get("data")
+        sign_data = sign_data if isinstance(sign_data, dict) else {}
+        gt_result = sign_data.get("gt_result")
+        gt_result = gt_result if isinstance(gt_result, dict) else {}
+        risk_code = gt_result.get("risk_code", 0)
+        if risk_code not in (None, 0, "0"):
+            raise RuntimeError(f"{game_name} check-in requires HoYoLAB verification (risk code {risk_code})")
+
+        verify_res = self._request(
+            f"{data['info_url']}?act_id={act_id}",
+            headers=game_headers
+        )
+        if not self._check_json_format(verify_res, data["info_url"], ["data"]):
+            raise RuntimeError(f"Could not verify check-in result for {game_name}")
+        if not verify_claim(state, verify_res["data"]):
+            raise RuntimeError(f"HoYoLAB accepted the request but did not confirm today's check-in for {game_name}")
 
         reward = rewards[reward_index]
         reward.game_name = game_name
         account.claimed_reward = reward
+        account.checkin_status = "claimed_verified"
+        account.reward_proof_url = item_proof_url(expected_reward_data)
         logging.info(
-            f"CLAIM ACCEPTED - {game_name}: {reward.get_name()} x {reward.get_cnt()} "
+            f"CLAIM VERIFIED - {game_name}: {reward.get_name()} x {reward.get_cnt()} "
             f"(day {reward_index + 1})"
         )
+        logging.info(f"CHECK-IN PAGE: {account.checkin_url}")
+        if account.reward_proof_url:
+            logging.info(f"ITEM PROOF: {account.reward_proof_url}")
         return "claimed"
 
 def send_discord_notification(webhook_url, account, reward):
@@ -241,17 +284,25 @@ def send_discord_notification(webhook_url, account, reward):
         return
 
     webhook = DiscordWebhook(url=webhook_url)
-    embed = DiscordEmbed(title=f"{reward.get_game_name()} Daily Check In", color="03b2f8")
+    game_name = reward.get_game_name() if reward else "HoYoLAB"
+    embed = DiscordEmbed(title=f"{game_name} Daily Check In", color="03b2f8")
+    embed.add_embed_field(name="Status", value=account.checkin_status or "unknown")
     embed.set_author(
         name="Doctor Who Need",
         icon_url="https://media.discordapp.net/attachments/998960103766118503/1275905124102836306/idk-if-this-detail-about-dr-ratios-pose-is-true-but-here-v0-ynulkoybl7cc1.png?ex=66c796be&is=66c6453e&hm=cfff14c15e52d63a4dd089ec20fbc6f314d89f96842665e9bae78484c7ebd8e9&"
     )
-    embed.set_thumbnail(url=reward.get_icon())
+    if reward and reward.get_icon():
+        embed.set_thumbnail(url=reward.get_icon())
     embed.add_embed_field(name="UID", value=account.get_game_uid())
     embed.add_embed_field(name="Level", value=account.get_level())
     embed.add_embed_field(name="Name", value=account.get_nickname())
     embed.add_embed_field(name="Server", value=account.get_region_name())
-    embed.add_embed_field(name="Reward", value=f"{reward.get_name()} x {reward.get_cnt()}")
+    if reward:
+        embed.add_embed_field(name="Reward", value=f"{reward.get_name()} x {reward.get_cnt()}")
+    if account.reward_proof_url:
+        embed.add_embed_field(name="Direct item proof", value=account.reward_proof_url)
+    if account.checkin_url:
+        embed.add_embed_field(name="Manual verification", value=account.checkin_url)
     embed.set_footer(text="Hoyolab Auto Check-in")
     embed.set_timestamp()
     webhook.add_embed(embed)
@@ -274,7 +325,7 @@ def check_in(client, accounts, webhook_url, account_number):
         )
         try:
             client.check_in(account)
-            if webhook_url and account.get_claimed_reward():
+            if webhook_url and account.checkin_status:
                 send_discord_notification(webhook_url, account, account.get_claimed_reward())
         except Exception as e:
             logging.error(f"FAILED - account #{account_number}, {game_name}: {e}")
@@ -324,3 +375,4 @@ def run():
     logging.info("Run finished: all returned game accounts are already checked in or were claimed successfully")
 
 run()
+
