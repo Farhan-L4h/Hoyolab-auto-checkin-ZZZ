@@ -1,122 +1,12 @@
-name: Hoyolab Auto Check-in
+name: Hoyolab Auto Check-in (disabled)
 
+# Daily check-in now runs fully in n8n. GitHub is used only for n8n backups.
 on:
-  schedule:
-    - cron: "15 16 * * *"
   workflow_dispatch:
 
 jobs:
-  checkin:
+  disabled:
     runs-on: ubuntu-24.04
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.12.3"
-
-    - name: Install dependencies
-      run: |
-        pip install -r requirements.txt
-
-    - name: Test attendance status and reward mapping
-      run: python -m unittest discover -s tests -v
-
-    - name: Run script
-      id: run_script
-      env:
-        COOKIE: ${{ secrets.COOKIE }}
-        USER_AGENT: ${{ secrets.USER_AGENT }}
-        DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-      run: |
-        set -o pipefail
-        python main.py 2>&1 | tee checkin.log
-
-    - name: Send result to n8n
-      if: always()
-      env:
-        N8N_WEBHOOK_URL: ${{ secrets.N8N_WEBHOOK_URL }}
-        WEBHOOK_SECRET: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        CHECKIN_STATUS: ${{ steps.run_script.outcome }}
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        RUN_ID: ${{ github.run_id }}
-      run: |
-        python - <<'PY'
-        import datetime
-        import json
-        import os
-        import re
-        import time
-        import urllib.request
-
-        url = os.environ.get("N8N_WEBHOOK_URL", "").strip() or "https://n8n.han06.web.id/webhook/hoyolab-checkin"
-        secret = os.environ.get("WEBHOOK_SECRET", "").strip()
-        if not secret:
-            print("Webhook notification skipped: add TELEGRAM_BOT_TOKEN repository secret.")
-            raise SystemExit(0)
-
-        status = os.environ.get("CHECKIN_STATUS", "unknown").lower()
-        run_url = os.environ.get("RUN_URL", "")
-        run_id = os.environ.get("RUN_ID", "")
-
-        try:
-            with open("checkin.log", "r", encoding="utf-8") as log_file:
-                lines = log_file.read().splitlines()
-        except FileNotFoundError:
-            lines = ["No check-in log was produced; inspect setup or dependency steps."]
-
-        markers = (
-            "CLAIM VERIFIED -",
-            "ALREADY CHECKED IN -",
-            "CHECK-IN PAGE:",
-            "ITEM PROOF:",
-            "FAILED -",
-            "[ERROR]",
-            "[WARNING]",
-            "Run finished:",
-        )
-        summary = []
-        for line in lines:
-            if any(marker in line for marker in markers):
-                match = re.search(r"\[(?:INFO|ERROR|WARNING)\]\s+(.*)", line)
-                summary.append(match.group(1) if match else line.strip())
-
-        if not summary:
-            summary = ["No check-in result lines were recorded; inspect the workflow log."]
-
-        payload = json.dumps({
-            "source": "hoyolab",
-            "run_id": run_id,
-            "run_url": run_url,
-            "status": status,
-            "summary": summary,
-            "sent_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        }).encode("utf-8")
-
-        request = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "X-Webhook-Secret": secret,
-            },
-            method="POST",
-        )
-
-        last_error = None
-        for attempt in range(1, 4):
-            try:
-                with urllib.request.urlopen(request, timeout=20) as response:
-                    print(f"n8n webhook sent (HTTP {response.status}).")
-                    break
-            except Exception as error:
-                last_error = error
-                print(f"n8n webhook attempt {attempt} failed ({type(error).__name__}).")
-                if attempt < 3:
-                    time.sleep(3 * attempt)
-        else:
-            print(f"n8n webhook failed after 3 attempts: {last_error}")
-            raise SystemExit(1)
-        PY
+      - name: Moved to n8n
+        run: echo "Daily check-in moved to n8n. This workflow is manual only."
