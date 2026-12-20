@@ -1,67 +1,128 @@
-## Hoyolab Auto Check-in
+# Hoyolab Auto Check-in
 
-This Python script automates the daily check-in process for Hoyolab, allowing you to claim rewards for Genshin Impact, Honkai: Star Rail and Zenless Zone Zero without manually visiting the website. It also supports sending notifications to Discord webhooks and Telegram bots.
+Otomatisasi check-in harian HoYoLAB untuk Genshin Impact, Honkai: Star Rail, dan
+Zenless Zone Zero. Repo ini berisi skrip Python sumber; di production check-in
+berjalan lewat workflow n8n di VPS, bukan lewat GitHub Actions.
 
-### Features
+## Status production (20 Desember 2026)
 
-* **Automated Check-in:** Automatically checks in for supported games and claims daily rewards.
-* **Scheduled Check-in:** Check-ins are triggered daily at 4:15 PM UTC.
-* **Discord Notifications:** Sends check-in results to a Discord channel via webhook (optional).
-* **Telegram Notifications:** Sends check-in status, the exact reward item and its icon link, the official check-in page for manual verification, and the GitHub Actions run link (optional).
+- **Penjadwal:** workflow n8n `Hoyolab Daily Check-in → Telegram`
+  (`H9J8CsH2xUAKaqCI`), timezone `Asia/Jakarta`.
+- **Jadwal:** 03:22 WIB (utama), 03:52 WIB (cadangan), 08:22 WIB (cadangan
+  pagi), plus tombol tes manual.
+- **GitHub Actions dinonaktifkan.** File `.github/workflows/checkin.yml` hanya
+  `workflow_dispatch`. Jangan aktifkan jadwal GitHub lagi agar notifikasi tidak
+  dobel dengan n8n.
+- **Repo ini dipakai untuk:** sumber kode, backup workflow n8n, riwayat
+  check-in, dan `RESTORE.md` (lewat backup dari repo `endfield-daily-claim`).
 
-### Setup
+### Aturan check-in di n8n
 
-1. **Fork this repository:** Click the "Fork" button at the top right corner of this page to create your own copy of this repository.
+- Game yang dicek: Genshin Impact, Honkai: Star Rail, Zenless Zone Zero.
+- Klaim hanya dikirim kalau status server menunjukkan belum check-in
+  (`is_sign === false`).
+- Verifikasi memakai `is_sign`, `today`, dan `total_sign_day` dari server, serta
+  mencocokkan bulan kalender hadiah. Klaim tidak diumumkan berhasil sebelum
+  pengecekan ulang memastikan status berubah.
+- Beberapa akun didukung: cookie dipisah `#` di env `HOYOLAB_COOKIE`.
+- Anti dobel: satu hari satu pesan Telegram. Kalau hari itu sudah ada
+  `message_id` di riwayat, pesan diedit (`editMessageText`), bukan dikirim baru.
+- Riwayat disimpan di `/home/n8n/.n8n/.n8n/hoyolab-history.jsonl`; entri lebih
+  tua dari 400 hari dibuang.
+- Notifikasi Telegram berisi status tiap game, hadiah (nama, jumlah, ikon bila
+  API mengirimnya), tautan halaman check-in resmi, dan tautan run.
+- **Heartbeat** `Hoyolab Heartbeat → Telegram` (`h1T4ecOY9ycycaoF`) jalan
+  09:05 WIB. Mengirim alert kalau hari itu tidak ada run atau tidak ada klaim
+  sukses.
+- **Peringatan umur cookie:** heartbeat membaca `hoyolab-cookie-state.json` dan
+  mengirim pengingat kalau umur cookie ≥ `HOYOLAB_COOKIE_WARN_DAYS` (default 21
+  hari). Dikirim sekali per hari lewat `alert-state.json`.
+- **Error alert:** workflow `n8n Error Alert → Telegram` (`Sbz5mnHYdVAz3Hl9`)
+  mengirim alert kalau ada execution gagal. Maksimal sekali per workflow per
+  hari. Heartbeat diam kalau error alert workflow ini sudah terkirim hari itu.
+- **Backup:** tiap hari 04:30 WIB, `backup.sh` di VPS membuat arsip workflow +
+  `RESTORE.md` + arsip terenkripsi database/config n8n. `backup-push.mjs`
+  mengirim workflow live dan riwayat ke folder `backup/` repo privat
+  `Farhan-L4h/endfield-daily-claim`, lalu riwayat ke Google Sheet.
 
-2. **Obtain Your Hoyolab Cookie:**
+### Environment n8n (VPS)
 
-   * Open your web browser and navigate to the Hoyolab Daily Check-in page.
-   * Log in to your Hoyolab account.
-   * Open the browser's developer tools (usually by pressing F12).
-   * Claim your daily reward.
-   * Go to the "Network" tab in the developer tools.
-   * Look for a request to a URL that contains the word "sign" (e.g., `https://sg-hk4e-api.hoyolab.com/event/sol/sign`).
-   * Click on that request to view its details.
-   * In the "Request Headers" section, find the `Cookie` header and copy its entire value. This is your Hoyolab cookie. 
+File: `/root/.config/n8n-endfield.env` (mode 600). Restart n8n setelah mengubah
+file ini karena env dibaca saat start.
 
-3. **Get Your User Agent:**
+| Variabel | Isi |
+| --- | --- |
+| `HOYOLAB_COOKIE` | satu atau beberapa cookie HoYoLAB, pisah dengan `#` |
+| `HOYOLAB_USER_AGENT` | opsional; user agent browser |
+| `HOYOLAB_HISTORY_FILE` | path riwayat JSONL |
+| `HOYOLAB_COOKIE_WARN_DAYS` | opsional; ambang peringatan umur cookie, default 21 |
+| `TELEGRAM_BOT_TOKEN` | token bot Telegram |
+| `TELEGRAM_CHAT_ID` | chat id penerima notifikasi |
+| `ALERT_STATE_FILE` | opsional; default `/home/n8n/.n8n/.n8n/alert-state.json` |
 
-   * Open your web browser and search for "my user agent" on Google.
-   * Copy the user agent string that appears in the search results.
+Helper workflow butuh `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` dan
+`NODE_FUNCTION_ALLOW_BUILTIN=crypto,fs,path` di `/usr/local/bin/n8n-run.sh`.
 
-4. **Set Secrets in your forked repository:**
+## Fitur skrip Python
 
-   * Go to the "Settings" tab of your forked repository.
-   * Click on "Secrets and variables" -> "Actions".
-   * Add the following secrets, replacing the placeholders with your actual values:
-     * `COOKIE`: Your Hoyolab cookie.
-     * `USER_AGENT`: Your user agent string.
-     * `DISCORD_WEBHOOK`: Your Discord webhook URL (optional).
-     * `TELEGRAM_BOT_TOKEN`: Token created with Telegram's `@BotFather` (optional).
-     * `TELEGRAM_CHAT_ID`: The private chat, group, or channel ID that should receive the notification (optional).
+- Check-in otomatis untuk Genshin Impact, Honkai: Star Rail, dan Zenless Zone
+  Zero.
+- Notifikasi Discord webhook (opsional) dan Telegram (opsional): status, nama
+  dan jumlah hadiah, tautan ikon hadiah bila tersedia, tautan halaman check-in
+  resmi, dan tautan run GitHub Actions.
+- Multi-akun lewat satu string cookie yang dipisah `#`.
 
-   Start a conversation with your bot (send `/start`) before using private-chat notifications. Add both Telegram values under **Settings → Secrets and variables → Actions**. The workflow skips Telegram notifications when either secret is missing. It never prints the bot token to the job log.
+## Setup mandiri (opsional, di luar production)
 
-   **Using Multiple Cookies:**
+Langkah ini hanya untuk menjalankan skrip langsung atau menguji manual.
 
-   * If you have multiple Hoyolab accounts, you can use the script to check in for all of them.
-   * Obtain the cookies for each account as described in step 2.
-   * In the `COOKIE` secret, combine the cookies into a single string, separated by `#`:
+1. **Ambil cookie HoYoLAB:**
+   - Buka halaman Daily Check-in HoYoLAB dan login.
+   - Buka DevTools (F12) → **Network**, lalu klaim hadiah harian.
+   - Cari request ke URL yang mengandung `sign`, misalnya
+     `https://sg-hk4e-api.hoyolab.com/event/sol/sign`.
+   - Salin seluruh nilai header `Cookie`.
 
-     ```
-     <cookie1>#<cookie2>#<cookie3> 
-     ```
+2. **Ambil user agent:** cari "my user agent" di browser, lalu salin string-nya.
 
-### Important Notes
+3. **Set secret/variabel:**
+   - `COOKIE` — cookie HoYoLAB; beberapa akun dipisah `#`.
+   - `USER_AGENT` — user agent browser.
+   - `DISCORD_WEBHOOK` — opsional.
+   - `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` — opsional; kirim `/start` ke
+     bot dulu untuk chat pribadi. Notifikasi Telegram dilewati kalau salah satu
+     kosong.
 
-* **Cookie Security:** Keep your Hoyolab cookie safe and secure. Do not share it with anyone.
-* **Supported Games:** The script currently supports Genshin Impact, Honkai: Star Rail and Zenless Zone Zero.
-* **API Changes:** Hoyolab's API may change in the future, potentially breaking the script. Updates may be required to keep it functional.
-* **Check-in verification:** The script uses the server's `is_sign`, `today`, and `total_sign_day` fields, checks the reward calendar month, and verifies that a successful POST increments the sign-in count for that same server-reported day. It does not announce a claim as verified until the follow-up status request confirms it.
-* **Proof links:** Discord and Telegram include the official ZZZ HoYoLAB check-in page. When the reward API returns an icon URL, they also include a direct link to that exact reward item's image. The item name and count come from the reward calendar entry selected for the server-reported state.
+4. Jalankan skrip dengan environment tersebut. Untuk production, ubah
+   `HOYOLAB_COOKIE` di `/root/.config/n8n-endfield.env` di VPS, bukan di GitHub.
 
-### Disclaimer
+## Catatan penting
 
-This script is provided for convenience purposes only. Use it at your own risk. The author is not responsible for any issues or consequences that may arise from using this script.
+- **Keamanan cookie:** cookie HoYoLAB seperti password. Jangan pernah commit,
+  kirim ke chat, atau tampilkan di screenshot. Rotasi cookie kalau bocor.
+- **Verifikasi klaim:** skrip memakai `is_sign`, `today`, dan `total_sign_day`
+  dari server, mengecek bulan kalender hadiah, dan memastikan `total_sign_day`
+  bertambah pada hari yang sama sebelum menyebut klaim berhasil.
+- **Tautan bukti:** Discord dan Telegram menyertakan halaman check-in resmi ZZZ.
+  Kalau API hadiah mengirim URL ikon, pesan juga menyertakan tautan gambar
+  hadiah itu. Nama dan jumlah hadiah diambil dari kalender hadiah yang cocok
+  dengan status dari server.
+- **API berubah:** API HoYoLAB tidak resmi untuk skrip ini dan bisa berubah
+  sewaktu-waktu. Kalau check-in gagal, perbarui cookie dulu, lalu cek log
+  eksekusi n8n.
 
+## Troubleshooting
 
+| Gejala | Penyebab / tindakan |
+| --- | --- |
+| Cookie ditolak / login required | Cookie kedaluwarsa. Ambil cookie baru dan ganti `HOYOLAB_COOKIE` di env VPS, lalu restart n8n. |
+| Notifikasi tidak masuk | Cek `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` di env, dan cek apakah pesan hari itu sudah diedit. |
+| Tidak ada alert saat check-in gagal | Cek heartbeat 09:05 WIB dan error alert di n8n; lihat `alert-state.json`. |
+| Check-in dobel | Pastikan jadwal GitHub Actions tetap nonaktif; hanya n8n yang menjadwalkan. |
+| Riwayat menumpuk | Entri lebih tua dari 400 hari dibuang otomatis saat workflow menyimpan riwayat. |
+
+## Disclaimer
+
+Skrip ini disediakan untuk kemudahan. Pakai dengan risiko sendiri. Penulis
+tidak bertanggung jawab atas masalah atau akibat yang timbul dari penggunaan
+skrip ini.
